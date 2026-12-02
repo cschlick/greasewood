@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **IPv6 detection under split-default VPNs (Cloudflare WARP):** family
+  detection and the v6 default-interface probe looked up the "default"
+  route, which doesn't exist when a VPN installs `::/1` + `8000::/1`
+  instead — a node under WARP self-reported ip4-only and `gw diagnose`
+  told the wrong story about every v6 link. Both now look up a route to a
+  real global destination (a pure table lookup — no packet leaves), and on
+  macOS the success marker is the route's interface line, since
+  point-to-point utun routes carry no "gateway:" line at all.
+
 ## [0.9.2] - 2026-11-14
 
 ### Changed

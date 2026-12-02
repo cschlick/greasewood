@@ -77,10 +77,24 @@ def _detect_public_ipv6() -> str | None:
 
 
 
+# Probe DESTINATIONS for routing-table lookups — literals, and never
+# contacted: `route get` / `ip route get` resolve against the table without a
+# packet leaving the host. Looking up "default" instead misses split-default
+# VPNs: under Cloudflare WARP the v6 table holds ::/1 + 8000::/1 and no ::/0,
+# so `route -n get -inet6 default` says "not in table" while global v6 works
+# fine (field incident: melvin under WARP self-reported ip4-only, and
+# `gw diagnose` told the wrong story about every v6 link). Looking up a real
+# global address returns the covering route whatever shape it takes.
+_PROBE6 = "2001:4860::1"
+_PROBE4 = "8.8.8.8"
+
+
 def _default_iface6() -> "str | None":
-    """The interface carrying the v6 default route, or None."""
-    cmd = (["route", "-n", "get", "-inet6", "default"] if gwplat.IS_MACOS
-           else ["ip", "-6", "route", "show", "default"])
+    """The interface carrying v6 traffic out of this host (the _PROBE6
+    covering route — see above; "default" misses split-default VPNs), or
+    None."""
+    cmd = (["route", "-n", "get", "-inet6", _PROBE6] if gwplat.IS_MACOS
+           else ["ip", "-6", "route", "get", _PROBE6])
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, check=False)
     except FileNotFoundError:
@@ -202,23 +216,29 @@ def _detect_public_ipv4() -> str | None:
 
 def _local_families() -> set[int]:
     """Which underlay families this node can originate connections on, by
-    default-route presence. Used to pick a reachable peer endpoint. Falls back to
-    assuming both if detection fails."""
+    looking up a route to a real global destination (_PROBE6/_PROBE4 — a pure
+    table lookup; "default" would miss split-default VPNs, see above). Used to
+    pick a reachable peer endpoint. Falls back to assuming both if detection
+    fails."""
     fams: set[int] = set()
-    for fam, cmd in ((6, (["route", "-n", "get", "-inet6", "default"]
+    for fam, cmd in ((6, (["route", "-n", "get", "-inet6", _PROBE6]
                           if gwplat.IS_MACOS else
-                          ["ip", "-6", "route", "show", "default"])),
-                     (4, (["route", "-n", "get", "default"]
+                          ["ip", "-6", "route", "get", _PROBE6])),
+                     (4, (["route", "-n", "get", _PROBE4]
                           if gwplat.IS_MACOS else
-                          ["ip", "-4", "route", "show", "default"]))):
+                          ["ip", "-4", "route", "get", _PROBE4]))):
         try:
             r = subprocess.run(cmd, capture_output=True, text=True, check=False)
-            # macOS `route get` exits non-zero with "not in table" when absent;
-            # Linux `ip route show default` prints nothing.
+            # macOS `route get` exits non-zero with "not in table" when no
+            # route covers the probe; a covering route always names its
+            # interface, while "gateway:" is ABSENT on point-to-point utun
+            # routes (every VPN), so interface is the success marker.
+            # Linux `ip route get` errors (non-zero, empty stdout) when
+            # unreachable and prints the resolved route otherwise.
             if gwplat.IS_MACOS:
-                if r.returncode == 0 and "gateway" in (r.stdout or ""):
+                if r.returncode == 0 and "interface:" in (r.stdout or ""):
                     fams.add(fam)
-            elif r.stdout.strip():
+            elif r.returncode == 0 and r.stdout.strip():
                 fams.add(fam)
         except FileNotFoundError:
             pass

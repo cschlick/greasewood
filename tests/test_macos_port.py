@@ -263,10 +263,31 @@ def test_detect_public_ipv4_parses_ifconfig(macos, monkeypatch):
 def test_local_families_via_route_get(macos, monkeypatch):
     from greasewood import cli
     _fake_cmd(monkeypatch, {
-        ("route", "-n", "get", "-inet6", "default"): (0, "   gateway: fe80::1\n"),
-        ("route", "-n", "get", "default"): (1, "route: not in table\n"),
+        ("route", "-n", "get", "-inet6"): (0, "   gateway: fe80::1\n"
+                                              "   interface: en0\n"),
+        ("route", "-n", "get", "8.8.8.8"): (1, "route: not in table\n"),
     })
     assert cli._local_families() == {6}
+
+
+def test_local_families_sees_v6_under_a_split_default_vpn(macos, monkeypatch):
+    """Field incident (melvin under Cloudflare WARP): the VPN installs
+    ::/1 + 8000::/1 and no ::/0, so a "default" lookup said "not in table"
+    and the node self-reported ip4-only — misleading gw diagnose about every
+    v6 link. The probe looks up a real global destination instead, and a
+    point-to-point utun route has NO "gateway:" line, so the interface line
+    is what proves the family works."""
+    from greasewood import cli
+    _fake_cmd(monkeypatch, {
+        ("route", "-n", "get", "-inet6"): (0, "   route to: 2001:4860::1\n"
+                                              "destination: ::\n"
+                                              "       mask: 8000::\n"
+                                              "  interface: utun3\n"),
+        ("route", "-n", "get", "8.8.8.8"): (0, "   route to: 8.8.8.8\n"
+                                               "    gateway: 192.168.0.1\n"
+                                               "  interface: en0\n"),
+    })
+    assert cli._local_families() == {4, 6}
 
 
 def test_enforce_ports_defaults_off_on_macos(macos, caplog):
