@@ -66,6 +66,54 @@ def _canonical(d: dict) -> bytes:
     return json.dumps(d, sort_keys=True, separators=(",", ":")).encode()
 
 
+def _is_hex(s, n: int) -> bool:
+    return (isinstance(s, str) and len(s) == n
+            and all(c in "0123456789abcdef" for c in s))
+
+
+def _b64_len(s, n: int) -> bool:
+    """Strict: s is base64 for exactly n bytes."""
+    if not isinstance(s, str):
+        return False
+    try:
+        return len(base64.b64decode(s, validate=True)) == n
+    except (ValueError, TypeError):
+        return False
+
+
+def _kem_pub_field(v) -> str:
+    from .pq import KEM_PUB_LEN
+    return v if _b64_len(v, KEM_PUB_LEN) else ""
+
+
+def _kem_cts_field(v) -> dict:
+    """Sanitize a gossiped kem_cts map: well-formed entries only, capped, so a
+    hostile record can't inflate the directory or smuggle odd types past the
+    readers."""
+    from .pq import KEM_CT_LEN, MAX_KEM_PEERS
+    out: dict = {}
+    if not isinstance(v, dict):
+        return out
+    for k in sorted(k for k in v if isinstance(k, str))[:MAX_KEM_PEERS]:
+        e = v[k]
+        if not (_is_hex(k, 64) and isinstance(e, dict)):
+            continue
+        if _is_hex(e.get("pk"), 16) and _b64_len(e.get("ct"), KEM_CT_LEN):
+            out[k] = {"pk": e["pk"], "ct": e["ct"]}
+    return out
+
+
+def _kem_marks_field(v) -> dict:
+    from .pq import MAX_KEM_PEERS
+    out: dict = {}
+    if not isinstance(v, dict):
+        return out
+    for k in sorted(k for k in v if isinstance(k, str))[:MAX_KEM_PEERS]:
+        if _is_hex(k, 64) and _is_hex(v[k], 16):
+            out[k] = v[k]
+    return out
+
+
 def enroll_pop_body(id_pub: bytes, wg_pub: bytes, hostname: str) -> bytes:
     """Canonical bytes a joiner self-signs with id_priv at door enrollment, to
     PROVE it holds the private key for the id_pub it presents (proof-of-
@@ -241,6 +289,22 @@ class NodeRecord:
     # classical), which an attacker able to tamper signed gossip could do
     # less visibly by dropping records — see security.md.
     pq_epochs: list[int] = field(default_factory=list)
+    # Per-pair ML-KEM-768 layer (greasewood.pq phase 2) — all three unsigned
+    # display-style fields exactly like pq_epochs, so mixed fleets interop:
+    #   kem_pub   — this node's ML-KEM-768 encapsulation key (b64, 1184 B);
+    #               empty when the runtime lacks ML-KEM.
+    #   kem_cts   — ciphertexts this node (as the lower-id encapsulator of a
+    #               pair) addressed to peers: {peer_id_hex: {"pk": <fp of the
+    #               peer key used>, "ct": <b64 1088 B>}}.
+    #   kem_marks — readiness marks: {peer_id_hex: <16-hex hash of the pair
+    #               PSK this node derived>}. A pair enables its KEM PSK only
+    #               when both records carry MATCHING marks for each other.
+    # Tampering any of them can only keep a pair on its previous layer (the
+    # mark gate fails); it can never produce a key either real end accepts —
+    # see security.md.
+    kem_pub: str = ""
+    kem_cts: dict = field(default_factory=dict)
+    kem_marks: dict = field(default_factory=dict)
     # Underlay address families this node can ORIGINATE from ([4], [6], [4, 6]).
     # Self-observed and self-asserted; a node behind NAT advertises no endpoint
     # at all, so "it can't be dialled" says nothing about whether IT can dial US.
@@ -346,6 +410,12 @@ class NodeRecord:
             d["auto_upgrade"] = True
         if self.pq_epochs:
             d["pq_epochs"] = sorted(self.pq_epochs)
+        if self.kem_pub:
+            d["kem_pub"] = self.kem_pub
+        if self.kem_cts:
+            d["kem_cts"] = {k: self.kem_cts[k] for k in sorted(self.kem_cts)}
+        if self.kem_marks:
+            d["kem_marks"] = {k: self.kem_marks[k] for k in sorted(self.kem_marks)}
         if self.families:
             d["families"] = sorted(self.families)
         return d
@@ -367,6 +437,9 @@ class NodeRecord:
             pq_epochs=sorted({int(e) for e in d.get("pq_epochs", [])
                               if isinstance(e, int) and not isinstance(e, bool)
                               and 0 < e < 2 ** 32})[-16:],
+            kem_pub=_kem_pub_field(d.get("kem_pub", "")),
+            kem_cts=_kem_cts_field(d.get("kem_cts")),
+            kem_marks=_kem_marks_field(d.get("kem_marks")),
             families=sorted({int(f) for f in d.get("families", []) if f in (4, 6)}),
             sig=_b64d(d["sig"]),
         )

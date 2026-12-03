@@ -5,6 +5,27 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Post-quantum phase 2: per-pair ML-KEM-768 preshared keys, fully
+  automatic.** Where phase 1's group secret meant a quantum adversary who
+  also compromised one member could decrypt every pair's recorded traffic,
+  each pair now derives its WireGuard PSK from an ML-KEM-768 shared secret
+  only its two ends can know (the epoch secret is still mixed in — an
+  attacker must beat both layers). Zero ceremony: every daemon mints a KEM
+  keypair and advertises it in its record, the lower-id end of a pair
+  gossips one ciphertext through the existing directory, and the pair
+  switches only when both ends publish matching readiness marks — proof
+  they derived the identical key, so tampered gossip can only delay the
+  upgrade, never produce a key either end accepts. Feature-detected
+  (needs cryptography ≥ 48 with ML-KEM): pairs where either end lacks it
+  stay on the epoch tier, mixed fleets need no planning, and the
+  dependency floor is unchanged. `gw watch`'s `pq` column marks per-pair
+  keys with a `k` prefix (`k2` = ML-KEM mixed with epoch 2) and `gw pq`
+  shows per-node support; security.md documents the trust delta.
+
 ## [0.9.4] - 2026-12-03
 
 ### Fixed

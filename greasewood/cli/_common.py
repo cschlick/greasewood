@@ -516,6 +516,12 @@ def _republish_own_record(cfg, keys, directory, *, cred=None, endpoints=None,
         if not version and existing is not None:
             version = existing.version
 
+    # The ML-KEM advertisement, read verbatim from what the reconcile loop
+    # last staged (pq_kem.json "adv") — same re-detect-never-carry rule as
+    # pq_epochs below, and empty until the daemon's first pass (or forever,
+    # on a runtime without ML-KEM).
+    kem_pub, kem_cts, kem_marks = _pq.load_kem_adv(cfg.data_dir)
+
     record = NodeRecord(
         id_pub=keys.id_pub_bytes,
         seq=(existing.seq + 1) if existing else 1,
@@ -534,6 +540,9 @@ def _republish_own_record(cfg, keys, directory, *, cred=None, endpoints=None,
         # reconcile loop forces one when the set drifts). Capped to what the
         # wire parser keeps, so drift detection can't oscillate.
         pq_epochs=sorted(_pq.load_secrets(cfg.data_dir))[-_pq.MAX_EPOCHS:],
+        kem_pub=kem_pub,
+        kem_cts=kem_cts,
+        kem_marks=kem_marks,
         # Which underlay families we can ORIGINATE on, re-detected rather than
         # carried. It is an unsigned display field (like version) used for
         # diagnostics; it does not affect peering decisions.

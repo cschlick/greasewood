@@ -272,6 +272,7 @@ def reconcile_once(
     endpoint_tracker: "_EndpointTracker | None" = None,
     local_hostname: "str | None" = None,
     pq_secrets: "dict[int, bytes] | None" = None,
+    kem: "pqmod.KemManager | None" = None,
 ) -> ReconcileResult:
     """
     Single reconcile pass against the full directory.
@@ -351,7 +352,13 @@ def reconcile_once(
             _witness_handshake(live_peers, directory, local_id_pub, is_anchor)
         )
 
+    # Every id the directory knows, verified or not — the KEM pair-state GC
+    # keys off this, so a transient verification failure can't churn a pair's
+    # encapsulation.
+    kem_keep: "set[str]" = set()
+
     for record in directory.all():
+        kem_keep.add(record.id_pub.hex())
         record_is_anchor = "*" in _roles(record.cred.caps)
         try:
             record.verify(ca_pubs, revoked,
@@ -416,12 +423,31 @@ def reconcile_once(
         psk_b64 = None
         if manage_psk:
             epoch = pqmod.common_epoch(pq_secrets, record.pq_epochs)
-            if epoch is not None:
+            # Per-pair ML-KEM layer first (phase 2): used only once the
+            # two-way mark gate passes, and it already mixes the epoch
+            # secret in. Until the pair converges — or where either end
+            # can't do ML-KEM — the group-epoch derivation stands.
+            if kem is not None:
+                psk_b64 = kem.pair_psk(
+                    record.id_pub.hex(), record.kem_pub,
+                    record.kem_cts, record.kem_marks,
+                    epoch, pq_secrets[epoch] if epoch is not None else None,
+                    own_wg_pub_b64, wg_pub_b64)
+            if psk_b64 is None and epoch is not None:
                 psk_b64 = pqmod.derive_psk_b64(
                     pq_secrets[epoch], epoch, own_wg_pub_b64, wg_pub_b64)
 
         desired[wg_pub_b64] = _Desired(record.cred.addr, endpoint, keepalive,
                                        psk_b64)
+
+    # Persist the KEM pair state and stage the record's advertised
+    # ciphertexts/marks (a no-op when nothing changed). Must run even when a
+    # pair produced no PSK — the staged gossip is what lets it converge.
+    if kem is not None and manage_psk:
+        try:
+            kem.finish(keep=kem_keep)
+        except OSError as e:
+            log.warning("pq kem state persist failed: %s", e)
 
     # The three-way diff, named by intent: authorized-but-absent get installed,
     # present get their endpoint/route/keepalive re-checked, no-longer-authorized
@@ -637,6 +663,12 @@ class ReconcileLoop(Loop):
         # a secret would be its own outage.
         pq_secrets = (pqmod.load_secrets(self._data_dir)
                       if self._data_dir is not None else None)
+        # Per-pair ML-KEM state, reloaded each cycle like the secrets above.
+        # Feature-detected: on a runtime without ML-KEM there is no manager
+        # and the epoch layer carries the whole pq story.
+        kem = (pqmod.KemManager(self._data_dir, self._local_id_pub.hex())
+               if self._data_dir is not None and pqmod.kem_available()
+               else None)
         try:
             trusted, reachable = reconcile_once(
                 self._iface,
@@ -650,6 +682,7 @@ class ReconcileLoop(Loop):
                 endpoint_tracker=self._endpoint_tracker,
                 local_hostname=self._local_hostname,
                 pq_secrets=pq_secrets,
+                kem=kem,
             )
         except Exception as e:
             log.error("reconcile error: %s", e)
@@ -696,6 +729,12 @@ class ReconcileLoop(Loop):
             held = sorted(pq_secrets)[-pqmod.MAX_EPOCHS:]  # what a record carries
             if own.pq_epochs != held:
                 drift.append(f"pq_epochs {own.pq_epochs} → {held}")
+            # KEM fields: the record must mirror what the reconcile pass
+            # staged (pq_kem.json "adv") — new encapsulations and marks only
+            # reach peers through this republish.
+            pub, cts, marks = pqmod.load_kem_adv(self._data_dir)
+            if (own.kem_pub, own.kem_cts, own.kem_marks) != (pub, cts, marks):
+                drift.append("kem advertisement changed")
         if not drift:
             return
         log.info("own record is stale (%s) — republishing", "; ".join(drift))

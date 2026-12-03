@@ -236,15 +236,30 @@ def _render_roster(nodes, cfg, have_live, is_root,
     is_live = latency is not None
 
     # The pq column answers "does THIS node's link to that row carry a
-    # post-quantum PSK, and on which epoch?" — the highest epoch both ends
-    # advertise (greasewood.pq). The self row shows the newest epoch it holds.
-    _own_pq = next((n.get("pq_epochs") or [] for n in nodes if n["is_self"]), [])
+    # post-quantum PSK, and from which layer?" — a k prefix means the pair is
+    # on its per-pair ML-KEM key (matching readiness marks in both records);
+    # a bare number is the group-epoch layer (the highest epoch both ends
+    # advertise); empty is classical. The self row shows what this node
+    # offers: k if it advertises an ML-KEM key, plus the newest epoch held.
+    _self = next((n for n in nodes if n["is_self"]), None)
+    _own_pq = (_self or {}).get("pq_epochs") or []
+    _own_marks = (_self or {}).get("kem_marks") or {}
+    _own_id = (_self or {}).get("id")
+
+    def _kem_paired(n):
+        """Both records publish a matching mark for each other — both ends
+        provably derived the identical per-pair key."""
+        mine = _own_marks.get(n.get("id") or "")
+        theirs = (n.get("kem_marks") or {}).get(_own_id or "")
+        return bool(mine) and mine == theirs
 
     def _pq_cell(n):
         if n["is_self"]:
-            return str(max(_own_pq)) if _own_pq else ""
+            epoch = str(max(_own_pq)) if _own_pq else ""
+            return ("k" + epoch) if n.get("kem") else epoch
         shared = set(_own_pq) & set(n.get("pq_epochs") or [])
-        return str(max(shared)) if shared else ""
+        epoch = str(max(shared)) if shared else ""
+        return ("k" + epoch) if _kem_paired(n) else epoch
 
     def _exp(n):
         if n.get("revoked"):
@@ -2101,6 +2116,12 @@ def _node_view(r, cfg, now, now_epoch, own_id, own_caps, live_peers, grants,
         entry["pq_epochs"] = sorted(_pqmod.load_secrets(data_dir))
     else:
         entry["pq_epochs"] = sorted(r.pq_epochs)
+    # Per-pair ML-KEM state (greasewood.pq phase 2), from the gossiped record:
+    # whether this node can do ML-KEM at all, and its published readiness
+    # marks — the renderer cross-matches marks to tell a KEM-keyed pair from
+    # an epoch-keyed one, so it needs no root and no key material.
+    entry["kem"] = bool(r.kem_pub)
+    entry["kem_marks"] = dict(r.kem_marks)
     if live_peers is not None:
         wg_pub_b64 = base64.b64encode(r.cred.wg_pub).decode()
         lp = live_peers.get(wg_pub_b64)

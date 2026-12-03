@@ -184,15 +184,16 @@ def cmd_pq(args) -> int:
     held = sorted(_pq.load_secrets(cfg.data_dir))
     from ..directory import Directory
     directory = Directory.load(cfg.dir_cache_path)
-    if not held and os.geteuid() != 0:
+    own = None
+    try:
+        own_hex = (Path(cfg.data_dir) / "id_pub.hex").read_text().strip()
+        own = directory.get(own_hex)
+    except OSError:
+        own_hex = ""
+    if not held and os.geteuid() != 0 and own is not None:
         # The 0600 secret file is root's; fall back to what our own published
         # record advertises (world-readable cache) so the table still answers.
-        try:
-            own_hex = (Path(cfg.data_dir) / "id_pub.hex").read_text().strip()
-            own = directory.get(own_hex)
-            held = sorted(own.pq_epochs) if own else []
-        except OSError:
-            held = []
+        held = sorted(own.pq_epochs)
     if held:
         print(f"held epochs : {', '.join(map(str, held))}")
     elif os.geteuid() != 0:
@@ -200,19 +201,39 @@ def cmd_pq(args) -> int:
     else:
         print("held epochs : none — this mesh runs classical WireGuard only.")
         print("              Start with: sudo gw pq rotate")
+    # The per-pair ML-KEM layer (phase 2) is fully automatic — this line only
+    # says whether THIS node takes part (its record advertises a KEM key).
+    own_kem = bool(own is not None and own.kem_pub)
+    own_marks = dict(own.kem_marks) if own is not None else {}
+    if own_kem:
+        print("ml-kem      : on (per-pair keys)")
+    elif _pq.kem_available():
+        print("ml-kem      : supported — advertises once the daemon's next "
+              "pass runs this version")
+    else:
+        print("ml-kem      : unavailable — this runtime's cryptography lacks "
+              "ML-KEM (needs >= 48)")
     rows = []
     for r in sorted(directory.all(), key=lambda r: r.hostname):
+        if own is not None and r.id_pub.hex() == own_hex:
+            continue
         common = _pq.common_epoch(held, r.pq_epochs)
-        rows.append((r.hostname,
-                     ", ".join(map(str, r.pq_epochs)) or "—",
-                     str(common) if common else "—"))
+        # Matching readiness marks in both records = the pair runs its
+        # per-pair ML-KEM key (which mixes the epoch secret in).
+        mine = own_marks.get(r.id_pub.hex())
+        kem_paired = bool(mine) and mine == r.kem_marks.get(own_hex)
+        mode = (("kem" + (f"+{common}" if common else ""))
+                if kem_paired else (str(common) if common else "—"))
+        adv = (["k"] if r.kem_pub else []) + [str(e) for e in sorted(r.pq_epochs)]
+        rows.append((r.hostname, ", ".join(adv) or "—", mode))
     if rows:
         w = max(len(h) for h, _, _ in rows)
-        print(f"\n{'node':>{w}}  advertises  psk epoch with this node")
+        print(f"\n{'node':>{w}}  advertises  psk with this node")
         for h, adv, com in rows:
             print(f"{h:>{w}}  {adv:<10}  {com}")
-        print("\n(psk epoch — = that link runs classical WireGuard; a node "
-              "advertises after its daemon sees the installed secret)")
+        print("\n(psk — = that link runs classical WireGuard. kem = per-pair "
+              "ML-KEM key, the\n strongest mode; a bare number = the group "
+              "epoch layer. Both turn on by\n themselves as records gossip.)")
     return 0
 
 

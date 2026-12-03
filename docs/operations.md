@@ -556,6 +556,21 @@ Expect at most a brief blip per link when a PSK flips on or rotates: both ends
 flip within a gossip-plus-reconcile cycle of each other, and an established
 session keeps flowing until its next rekey either way.
 
+**Per-pair ML-KEM (automatic).** On runtimes whose `cryptography` ships
+ML-KEM-768 (≥ 48), each pair upgrades itself from the group-epoch key to a
+**per-pair** encapsulated key with zero operator action: every daemon mints an
+ML-KEM keypair, advertises the public key in its record, the lower-id end of
+each pair gossips one ciphertext, and the pair switches only after both ends
+publish matching readiness marks (proof they derived the identical key). The
+per-pair key *mixes the epoch secret in*, so it is strictly stronger — it
+removes the group secret's one caveat (a compromised member could decrypt
+other pairs' recorded traffic; see security.md). In `gw watch`, a `k` prefix
+in the `pq` column marks a pair on its per-pair key (`k2` = ML-KEM mixed with
+epoch 2); `gw pq` details per-node support. Pairs where either end lacks
+ML-KEM simply stay on the epoch tier — mixed fleets need no planning. The
+node's KEM state lives in `pq_kem.json` beside its other keys; deleting it
+mints fresh keys and the affected pairs re-converge by themselves.
+
 ## SOP: rotate a node's tunnel key (`wg_priv`)
 
 Low urgency (the key is self-limiting). Regenerate `wg.key` and restart the
