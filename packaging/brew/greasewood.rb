@@ -22,6 +22,11 @@ class Greasewood < Formula
   # their bottles would carry the wrong tag for current Macs — hence by hand.)
   # The block is (re)added after the release's bottle is built; a stale
   # previous-version block would make brew chase a bottle that doesn't exist.
+  bottle do
+    root_url "https://raw.githubusercontent.com/cschlick/homebrew-tap/main/bottles"
+    rebuild 1
+    sha256 arm64_tahoe: "700f867468c9b2e30d3fc7d845a0a2edad091cc8ded35553d946d168be4f5d6e"
+  end
   head "https://github.com/cschlick/greasewood.git", branch: "main"
 
   depends_on "python@3.13"
