@@ -46,10 +46,15 @@ def _now() -> dt.datetime:
     return dt.datetime.now(_UTC)
 
 
-def _san(dns: list[str], ips: list[str]) -> x509.SubjectAlternativeName:
+def _san(dns: list[str], ips: list[str]) -> "x509.SubjectAlternativeName | None":
+    # None when there are no names: cryptography >= 51 refuses an empty
+    # SubjectAlternativeName, and an empty SAN extension says nothing anyway —
+    # a CN-only leaf simply carries no SAN.
     entries: list[x509.GeneralName] = [x509.DNSName(d) for d in dns]
     for ip in ips:
         entries.append(x509.IPAddress(ipaddress.ip_address(ip)))
+    if not entries:
+        return None
     return x509.SubjectAlternativeName(entries)
 
 
@@ -116,7 +121,7 @@ def issue_tls_cert(
     """
     leaf_pub = Ed25519PublicKey.from_public_bytes(leaf_pub_bytes)
     not_after = _now() + ttl
-    return (
+    builder = (
         x509.CertificateBuilder()
         .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cn)]))
         .issuer_name(ca_cert.subject)
@@ -141,7 +146,12 @@ def issue_tls_cert(
             ]),
             critical=False,
         )
-        .add_extension(_san(dns, ips), critical=False)
+    )
+    san = _san(dns, ips)
+    if san is not None:
+        builder = builder.add_extension(san, critical=False)
+    return (
+        builder
         .add_extension(
             x509.SubjectKeyIdentifier.from_public_key(leaf_pub),
             critical=False,

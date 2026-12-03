@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **Cert issuance under cryptography ≥ 51:** `gw cert` requests with no DNS
+  names or IPs crashed, because newer cryptography refuses to build an empty
+  SubjectAlternativeName extension. A CN-only leaf now simply carries no SAN
+  (an empty SAN asserts nothing anyway); certs with SANs are unchanged.
+
 ## [0.9.3] - 2026-12-03
 
 ### Added
