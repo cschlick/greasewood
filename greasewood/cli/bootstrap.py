@@ -1079,6 +1079,17 @@ def cmd_join(args) -> int:
         atomic_write(data_dir / "failover_anchor.gwbk",
                      base64.b64decode(fblob), mode=0o600)
         log.info("stored encrypted failover blob for later anchor-activate")
+    # PQ secrets the anchor handed over the door (quantum-safe by the door
+    # PSK, which came from the out-of-band token). Best-effort: a bad share
+    # must not fail the join — the operator can `gw pq install` later.
+    from .. import pq as _pq
+    for share in resp.get("pq_shares") or []:
+        try:
+            epoch, secret = _pq.decode_share(share)
+            _pq.save_secret(data_dir, epoch, secret)
+            log.info("stored mesh pq secret epoch %d (post-quantum PSKs)", epoch)
+        except (ValueError, OSError) as e:
+            log.warning("pq share from anchor not stored: %s", e)
     if cred.id_pub != node_keys.id_pub_bytes:
         wgmod.destroy_interface("gw-door")
         sys.exit("credential id_pub mismatch — something went wrong")
@@ -1122,6 +1133,9 @@ def cmd_join(args) -> int:
         seq=seq,
         endpoints=list(node_endpoints),
         cred=cred,
+        # Advertise the epochs the anchor just handed us, so its reconcile
+        # loop can enable the pair PSK as soon as it merges this record.
+        pq_epochs=sorted(_pq.load_secrets(data_dir))[-_pq.MAX_EPOCHS:],
     ).sign(node_keys.id_priv)
     directory.put(record)
     directory.save(dir_cache)

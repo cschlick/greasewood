@@ -150,6 +150,16 @@ def _describe_wg(a) -> str:
             ip = _val(rest, "allowed-ips")
             ep = _val(rest, "endpoint")
             ka = _val(rest, "persistent-keepalive")
+            if "preshared-key" in rest and not (ip or ep or ka):
+                # The PSK-only surgery from reconcile (greasewood.pq): the key
+                # itself rides stdin, never argv, so it can't appear here.
+                if _val(rest, "preshared-key") == "/dev/null":
+                    return (f"Remove the post-quantum preshared key from peer "
+                            f"{pub} on {iface} — the link falls back to "
+                            f"classical WireGuard crypto.")
+                return (f"Install a post-quantum preshared key for peer {pub} "
+                        f"on {iface} — an extra symmetric layer the handshake "
+                        f"mixes in, derived from the mesh pq secret (gw pq).")
             bits = []
             if ip:
                 bits.append(f"accept and route its overlay address {ip.split('/')[0]} "

@@ -445,6 +445,16 @@ class EnrollServer:
             reply["mesh_domain"] = self._mesh_domain
         if self._failover_blob:
             reply["failover_blob"] = self._failover_blob
+        # PQ secrets ride the door reply: the door tunnel's own PSK is derived
+        # from the out-of-band join token, so this handoff is quantum-safe —
+        # a new member is pq-ready from its first daemon run, no extra step.
+        # An old joiner ignores the key; an anchor holding no secrets sends none.
+        if self._data_dir is not None:
+            from . import pq as _pq
+            secrets = _pq.load_secrets(self._data_dir)
+            if secrets:
+                reply["pq_shares"] = [_pq.encode_share(e, s)
+                                      for e, s in sorted(secrets.items())]
         # its very first daemon run enforces the real grant table, with no
         # implicit-open window before its first directory sync.
         if self._data_dir is not None:

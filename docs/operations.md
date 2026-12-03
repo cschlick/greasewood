@@ -517,6 +517,45 @@ Usually one of:
 
 `gw diagnose` on a couple of nodes will tell you which of these it is.
 
+## SOP: post-quantum PSKs (`gw pq`)
+
+WireGuard's handshake is X25519; a future quantum computer breaks it, and
+recorded traffic breaks retroactively (harvest-now-decrypt-later). WireGuard's
+designed-in mitigation is the optional preshared key, mixed symmetrically into
+the handshake — greasewood derives one per link from a mesh **pq secret**
+(epoch-numbered, `pq_secrets.json` in the data dir, 0600 root):
+
+```
+sudo gw pq rotate          # on any node: mint the first (or next) epoch
+sudo gw pq install gwpq1…  # on every other machine, with the printed share
+```
+
+That's the whole rollout. No restarts anywhere: the daemon re-reads the secret
+file every reconcile cycle, advertises the epochs it holds in its record
+(unsigned display-style field, like `version`), and each pair enables its PSK
+the moment **both** ends advertise a common epoch — the key is *derived*
+(HKDF over the epoch secret and the two tunnel pubkeys), never negotiated, so
+both ends compute the identical value independently. `gw watch` grows a `pq`
+column showing the epoch each link runs on (empty = classical); `gw pq` shows
+fleet readiness. New joiners need nothing: the anchor hands every held epoch
+over the door tunnel, whose own PSK comes from the out-of-band join token —
+that channel is already quantum-safe.
+
+Moving the share: it is a secret — use a channel you trust. OpenSSH ≥ 9.0
+(2022) uses hybrid post-quantum key exchange by default, so an ssh session
+between current machines qualifies.
+
+**Rotation** is the same two commands again: `rotate` mints epoch N+1, install
+it everywhere, and each pair re-keys to the new epoch as it spreads (a pair
+always uses its highest common epoch, so mixed states keep working). Retire an
+old epoch afterwards by deleting its entry from `pq_secrets.json` on each node
+— a node holding none converges its links back to classical, visibly in the
+`pq` column.
+
+Expect at most a brief blip per link when a PSK flips on or rotates: both ends
+flip within a gossip-plus-reconcile cycle of each other, and an established
+session keeps flowing until its next rekey either way.
+
 ## SOP: rotate a node's tunnel key (`wg_priv`)
 
 Low urgency (the key is self-limiting). Regenerate `wg.key` and restart the

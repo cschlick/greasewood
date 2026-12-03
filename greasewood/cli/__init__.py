@@ -97,7 +97,7 @@ from .bootstrap import (  # noqa: F401
 from .membership import (  # noqa: F401
     _gw_daemons_for_mesh, _kill_daemons, _migrate_membership,
     _other_peer_count, _pid_alive, _rewrite_cert_manifest_domain,
-    cmd_leave, cmd_purge, cmd_rename_mesh,
+    cmd_leave, cmd_pq, cmd_purge, cmd_rename_mesh,
     cmd_rename_node, cmd_renew, cmd_revoke,
     cmd_set_caps, cmd_set_roles,
 )

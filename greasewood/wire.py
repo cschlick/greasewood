@@ -233,6 +233,14 @@ class NodeRecord:
     # and omitted from the wire when False, so old/new records interop and a
     # tampered flag only affects what `gw watch` shows.
     auto_upgrade: bool = False
+    # PQ secret epochs this node holds (greasewood.pq) — which group secrets
+    # it can derive WireGuard preshared keys from. A pair enables its PSK only
+    # when BOTH records advertise a common epoch. Unsigned like `version`
+    # (omitted from _body_dict, omitted from the wire when empty) so mixed
+    # fleets interop; tampering it can only DELAY a pair's PSK (keep the link
+    # classical), which an attacker able to tamper signed gossip could do
+    # less visibly by dropping records — see security.md.
+    pq_epochs: list[int] = field(default_factory=list)
     # Underlay address families this node can ORIGINATE from ([4], [6], [4, 6]).
     # Self-observed and self-asserted; a node behind NAT advertises no endpoint
     # at all, so "it can't be dialled" says nothing about whether IT can dial US.
@@ -336,6 +344,8 @@ class NodeRecord:
             d["version"] = self.version
         if self.auto_upgrade:
             d["auto_upgrade"] = True
+        if self.pq_epochs:
+            d["pq_epochs"] = sorted(self.pq_epochs)
         if self.families:
             d["families"] = sorted(self.families)
         return d
@@ -352,6 +362,11 @@ class NodeRecord:
             relay=bool(d.get("relay", False)),
             version=_str(d.get("version", ""), "version"),
             auto_upgrade=bool(d.get("auto_upgrade", False)),
+            # Positive ints only, newest MAX_EPOCHS — a hostile record can't
+            # inflate the field or smuggle non-ints past the sorted() paths.
+            pq_epochs=sorted({int(e) for e in d.get("pq_epochs", [])
+                              if isinstance(e, int) and not isinstance(e, bool)
+                              and 0 < e < 2 ** 32})[-16:],
             families=sorted({int(f) for f in d.get("families", []) if f in (4, 6)}),
             sig=_b64d(d["sig"]),
         )

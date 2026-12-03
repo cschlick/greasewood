@@ -122,6 +122,102 @@ def _rewrite_cert_manifest_domain(data_dir: "Path", old_domain: str,
 
 
 
+def cmd_pq(args) -> int:
+    """gw pq — the post-quantum PSK layer (greasewood.pq).
+
+    show    held epochs + fleet readiness (root to read the secret file;
+            the fleet view comes from the directory cache, no root needed)
+    rotate  [sudo] mint the NEXT epoch secret here and print its share token
+    install [sudo] store a share token minted elsewhere
+
+    No daemon restart anywhere: the reconcile loop re-reads the secret file
+    every cycle, republishes the record when the held set changes, and flips
+    each pair's PSK once both ends advertise a common epoch."""
+    from ..config import load_config
+    from .. import pq as _pq
+    cfg = load_config(Path(args.config))
+    action = args.action
+
+    if action == "rotate":
+        cli._require_root("pq rotate", "it writes the 0600 pq secret file")
+        secrets = _pq.load_secrets(cfg.data_dir)
+        epoch = _pq.next_epoch(secrets)
+        secret = _pq.generate_secret()
+        _pq.save_secret(cfg.data_dir, epoch, secret)
+        share = _pq.encode_share(epoch, secret)
+        first = not secrets
+        print(f"{'initialized' if first else 'minted'} pq epoch {epoch} "
+              f"on this node ({_pq.secrets_path(cfg.data_dir)})")
+        print()
+        print("Install it on every other machine (the share is a SECRET — move")
+        print("it over a channel you trust; modern OpenSSH is itself"
+              " post-quantum):")
+        print()
+        print(f"  sudo gw pq install {share}")
+        print()
+        print("Each pair's WireGuard preshared key turns on by itself once both")
+        print("ends hold a common epoch — watch the pq column in `gw watch`.")
+        print("New joiners receive every held epoch automatically at `gw join`.")
+        if not first:
+            print(f"Nodes still only on older epochs keep working (a pair uses "
+                  f"its highest common epoch); retire an old epoch by removing "
+                  f"it from {_pq.SECRETS_BASENAME} everywhere once the fleet "
+                  f"holds epoch {epoch}.")
+        return 0
+
+    if action == "install":
+        cli._require_root("pq install", "it writes the 0600 pq secret file")
+        if not args.share:
+            sys.exit("usage: sudo gw pq install <share>   (minted by `gw pq "
+                     "rotate` on another machine)")
+        try:
+            epoch, secret = _pq.decode_share(args.share)
+            _pq.save_secret(cfg.data_dir, epoch, secret)
+        except ValueError as e:
+            sys.exit(f"pq share not installed: {e}")
+        print(f"installed pq epoch {epoch}")
+        print("The running daemon picks it up within seconds (no restart); "
+              "each link's PSK turns on once the peer advertises the epoch too.")
+        return 0
+
+    # show
+    held = sorted(_pq.load_secrets(cfg.data_dir))
+    from ..directory import Directory
+    directory = Directory.load(cfg.dir_cache_path)
+    if not held and os.geteuid() != 0:
+        # The 0600 secret file is root's; fall back to what our own published
+        # record advertises (world-readable cache) so the table still answers.
+        try:
+            own_hex = (Path(cfg.data_dir) / "id_pub.hex").read_text().strip()
+            own = directory.get(own_hex)
+            held = sorted(own.pq_epochs) if own else []
+        except OSError:
+            held = []
+    if held:
+        print(f"held epochs : {', '.join(map(str, held))}")
+    elif os.geteuid() != 0:
+        print("held epochs : (need root to read the secret file — sudo gw pq)")
+    else:
+        print("held epochs : none — this mesh runs classical WireGuard only.")
+        print("              Start with: sudo gw pq rotate")
+    rows = []
+    for r in sorted(directory.all(), key=lambda r: r.hostname):
+        common = _pq.common_epoch(held, r.pq_epochs)
+        rows.append((r.hostname,
+                     ", ".join(map(str, r.pq_epochs)) or "—",
+                     str(common) if common else "—"))
+    if rows:
+        w = max(len(h) for h, _, _ in rows)
+        print(f"\n{'node':>{w}}  advertises  psk epoch with this node")
+        for h, adv, com in rows:
+            print(f"{h:>{w}}  {adv:<10}  {com}")
+        print("\n(psk epoch — = that link runs classical WireGuard; a node "
+              "advertises after its daemon sees the installed secret)")
+    return 0
+
+
+
+
 def cmd_rename_mesh(args) -> int:
     """Rename THIS membership's mesh — domain, config, data dir, interface,
     service — in one consistent move. Run on the ANCHOR to rename the mesh itself

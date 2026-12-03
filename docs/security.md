@@ -165,6 +165,22 @@ Additional control-plane protections:
 - **Clock integrity is a security dependency.** Every allow/deny is a timestamp
   comparison (expiry, skew). Run NTP/chrony and treat it as part of your security
   posture.
+- **The post-quantum PSK layer (`gw pq`) uses a GROUP secret.** Every member
+  holds the same epoch secret and derives each pair's WireGuard preshared key
+  from it, so a *quantum-capable* adversary who **also** compromises one member
+  can decrypt other pairs' recorded traffic — per-pair KEM exchange (a possible
+  later phase) would prevent that. Against the threat the layer exists for — an
+  outside recorder of today's traffic who gains a quantum computer later — it is
+  a complete fix, and the classical Noise layer still separates pairs from a
+  merely-compromised member exactly as before. Two further edges: the epochs a
+  node advertises ride its record **unsigned** (wire-compat, like `version`), so
+  an attacker who could tamper gossip in transit could delay a pair's PSK by
+  stripping them — but gossip rides authenticated channels, and such an attacker
+  could suppress the record wholesale anyway; and the PSK layer protects
+  **tunnel traffic only** — recorded *enrollment* traffic was already PQ-safe
+  (door PSK from the out-of-band token), while record/credential signatures stay
+  Ed25519 (a future quantum attacker could forge them *live*, but signatures
+  have no harvest-now exposure; migrating them is deliberately deferred).
 
 ## Multi-user hosts
 

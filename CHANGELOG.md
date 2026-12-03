@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Post-quantum hardening: derived WireGuard preshared keys (`gw pq`).**
+  WireGuard's X25519 handshake is quantum-breakable, retroactively for
+  recorded traffic; its designed-in mitigation is the preshared key. The mesh
+  now holds epoch-numbered 32-byte pq secrets (`sudo gw pq rotate` mints,
+  `sudo gw pq install <share>` copies; new joiners get every held epoch over
+  the door tunnel, which the out-of-band join token already makes
+  quantum-safe). Each pair's PSK is HKDF-derived from the highest epoch both
+  ends advertise — computed independently on both ends, never negotiated —
+  and the reconcile loop installs, rotates, and clears it live: no daemon
+  restarts, gradual rollout, mixed fleets keep working. `gw watch` grows a
+  `pq` column (the epoch each link runs on; empty = classical), `--json`
+  nodes carry `pq_epochs`, and `gw pq` shows fleet readiness. Trust delta
+  documented in security.md (it is a group secret by design — phase 2,
+  per-pair ML-KEM, would remove that).
+
 ### Changed
 
 - **`gw watch` roster: the auto-upgrade marker is its own column.** The

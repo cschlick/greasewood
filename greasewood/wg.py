@@ -394,6 +394,22 @@ def set_peer(
     log.debug("set peer ...%s  endpoint=%s  allowed=%s", wg_pub_b64[-8:], endpoint, allowed)
 
 
+def set_peer_psk(iface: str, wg_pub_b64: str, psk_b64: "str | None") -> None:
+    """Install (or clear, psk_b64=None) a peer's WireGuard preshared key —
+    greasewood's post-quantum layer (greasewood.pq). Separate from set_peer:
+    `wg set` only changes the attributes named, so endpoint/route updates
+    never touch an installed PSK and vice versa. The key travels on stdin
+    (one key per `wg set` call — see _wg_set); clearing feeds /dev/null,
+    which `wg` treats as 'remove the preshared key'."""
+    dev = resolve_iface(iface) or iface
+    if psk_b64:
+        _wg_set(dev, "peer", wg_pub_b64, "preshared-key", "/dev/stdin",
+                key=psk_b64)
+    else:
+        _run("wg", "set", dev, "peer", wg_pub_b64, "preshared-key", "/dev/null")
+    log.debug("set peer ...%s psk=%s", wg_pub_b64[-8:], "on" if psk_b64 else "off")
+
+
 def remove_peer(iface: str, wg_pub_b64: str,
                 allowed_ips: "str | list[str] | None" = None) -> None:
     """Remove a WireGuard peer + its kernel route(s). allowed_ips is the bare
@@ -416,6 +432,10 @@ class LivePeer:
     rx_bytes: int = 0
     tx_bytes: int = 0
     keepalive: int = 0          # persistent-keepalive secs (0 = off)
+    # Fingerprint of the installed preshared key (pq.psk_fingerprint), "" when
+    # none. The dump's actual PSK never leaves get_peers — drift detection and
+    # display only ever see this non-reversible stub.
+    psk_fp: str = ""
 
     @property
     def allowed_addrs(self) -> "frozenset[str]":
@@ -662,6 +682,7 @@ def get_peers(iface: str) -> "dict[str, LivePeer] | None":
             except (IndexError, ValueError):
                 return 0
 
+        from . import pq as _pq
         peers[pub] = LivePeer(
             wg_pub_b64=pub,
             endpoint=endpoint if endpoint != "(none)" else "",
@@ -670,5 +691,7 @@ def get_peers(iface: str) -> "dict[str, LivePeer] | None":
             rx_bytes=_int(1),
             tx_bytes=_int(2),
             keepalive=_int(3),      # "off" → 0 (via _int's ValueError guard)
+            psk_fp=("" if _preshared in ("(none)", "")
+                    else _pq.psk_fingerprint(_preshared)),
         )
     return peers

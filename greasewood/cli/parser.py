@@ -705,6 +705,22 @@ def build_parser() -> argparse.ArgumentParser:
                     "mesh name, or its 64-char id_pub hex")
     sp.set_defaults(fn=cli.cmd_revoke)
 
+    # pq — the post-quantum PSK layer: group secrets by epoch, derived
+    # pairwise WireGuard preshared keys (greasewood.pq).
+    sp = sub.add_parser("pq",
+                        help="post-quantum PSKs: show fleet readiness, or "
+                             "[sudo] rotate/install the mesh pq secret")
+    sp.add_argument("action", nargs="?", default="show",
+                    choices=["show", "rotate", "install"],
+                    help="show: held epochs + which links have a PSK epoch "
+                         "(default). "
+                         "rotate: [sudo] mint the next epoch secret here and "
+                         "print the share token for the other machines. "
+                         "install: [sudo] store a share token minted elsewhere")
+    sp.add_argument("share", nargs="?", default=None,
+                    help="the gwpq1.… share token (install only)")
+    sp.set_defaults(fn=cli.cmd_pq)
+
     # upgrade — clean pipx reinstall of this node, from PyPI or the repo.
     sp = sub.add_parser("upgrade",
                         help="[sudo] reinstall greasewood (PyPI or the repo) and "

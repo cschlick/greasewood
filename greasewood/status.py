@@ -235,6 +235,17 @@ def _render_roster(nodes, cfg, have_live, is_root,
 
     is_live = latency is not None
 
+    # The pq column answers "does THIS node's link to that row carry a
+    # post-quantum PSK, and on which epoch?" — the highest epoch both ends
+    # advertise (greasewood.pq). The self row shows the newest epoch it holds.
+    _own_pq = next((n.get("pq_epochs") or [] for n in nodes if n["is_self"]), [])
+
+    def _pq_cell(n):
+        if n["is_self"]:
+            return str(max(_own_pq)) if _own_pq else ""
+        shared = set(_own_pq) & set(n.get("pq_epochs") or [])
+        return str(max(shared)) if shared else ""
+
     def _exp(n):
         if n.get("revoked"):
             return "REVOKED"
@@ -260,11 +271,11 @@ def _render_roster(nodes, cfg, have_live, is_root,
         via = (live or {}).get("via") or "—"
         if is_live:                             # link · via · rate · latency · ver
             if is_self:
-                return ("(self)", "—", "", latency.get(n["addr"], "…"), ver, auto)
+                return ("(self)", "—", "", latency.get(n["addr"], "…"), ver, auto, _pq_cell(n))
             if not peers:
-                return ("— not a peer", "—", "", "", ver, auto)
+                return ("— not a peer", "—", "", "", ver, auto, _pq_cell(n))
             if not installed:
-                return ("not installed", "—", "", "", ver, auto)
+                return ("not installed", "—", "", "", ver, auto, _pq_cell(n))
             if up:
                 # middle column: cumulative traffic (steady) or per-second rate.
                 middle = (
@@ -274,31 +285,31 @@ def _render_roster(nodes, cfg, have_live, is_root,
                         via,
                         middle,
                         latency.get(n["addr"], "…"),   # … = ping in flight
-                        ver, auto)
-            return ("○ no handshake", via, "", "—", ver, auto)
+                        ver, auto, _pq_cell(n))
+            return ("○ no handshake", via, "", "—", ver, auto, _pq_cell(n))
         if not have_live:                       # policy only (no root)
-            return ("self" if is_self else ("yes" if peers else "no"), ver, auto)
+            return ("self" if is_self else ("yes" if peers else "no"), ver, auto, _pq_cell(n))
         if is_self:
-            return ("(self)", "—", "", ver, auto)
+            return ("(self)", "—", "", ver, auto, _pq_cell(n))
         if not peers:
-            return ("— not a peer", "—", "", ver, auto)
+            return ("— not a peer", "—", "", ver, auto, _pq_cell(n))
         if not installed:
-            return ("not installed", "—", "", ver, auto)
+            return ("not installed", "—", "", ver, auto, _pq_cell(n))
         if up:
             return (f"● up, {_fmt_handshake_age(live['handshake_age_s'])} ago",
                     via,
                     f"↓{_fmt_bytes(live['rx_bytes'])} ↑{_fmt_bytes(live['tx_bytes'])}",
-                    ver, auto)
-        return ("○ no handshake", via, "", ver, auto)
+                    ver, auto, _pq_cell(n))
+        return ("○ no handshake", via, "", ver, auto, _pq_cell(n))
 
     left_hdr = ("name", "addr", "roles", "exp")
     if is_live:
         right_hdr = ("link", "via", "traffic" if show_total else "rate",
-                     "latency", "ver", "auto")
+                     "latency", "ver", "auto", "pq")
     elif have_live:
-        right_hdr = ("link", "via", "traffic", "ver", "auto")
+        right_hdr = ("link", "via", "traffic", "ver", "auto", "pq")
     else:
-        right_hdr = ("peer?", "ver", "auto")
+        right_hdr = ("peer?", "ver", "auto", "pq")
 
     left_rows, right_rows = [], []
     for n in nodes:
@@ -313,11 +324,11 @@ def _render_roster(nodes, cfg, have_live, is_root,
     left_reserve = (0, 0, 0, _W_EXP)              # name, addr, roles, exp
     if is_live:
         right_reserve = (_W_LINK, _W_VIA, _W_TRAFFIC if show_total else _W_RATE,
-                         _W_LAT, _W_VER, 0)       # auto: ✓/empty, header-wide
+                         _W_LAT, _W_VER, 0, 0)    # auto, pq: tiny + header-wide
     elif have_live:
-        right_reserve = (_W_LINK, _W_VIA, _W_TRAFFIC, _W_VER, 0)
+        right_reserve = (_W_LINK, _W_VIA, _W_TRAFFIC, _W_VER, 0, 0)
     else:
-        right_reserve = (0, _W_VER, 0)            # peer? — small + static
+        right_reserve = (0, _W_VER, 0, 0)         # peer? — small + static
 
     def _col_width(header, i, rows, reserve):
         # max with the live values too, so an under-estimate degrades to today's
@@ -2082,6 +2093,14 @@ def _node_view(r, cfg, now, now_epoch, own_id, own_caps, live_peers, grants,
     else:
         entry["version"] = r.version or "?"
         entry["auto_upgrade"] = r.auto_upgrade
+    # Held pq epochs (greasewood.pq). For this node prefer the secret file
+    # (same just-flipped freshness argument as auto_upgrade above) — but it is
+    # 0600 root, so a non-root reader falls back to the published record.
+    if is_self and data_dir is not None and os.geteuid() == 0:
+        from . import pq as _pqmod
+        entry["pq_epochs"] = sorted(_pqmod.load_secrets(data_dir))
+    else:
+        entry["pq_epochs"] = sorted(r.pq_epochs)
     if live_peers is not None:
         wg_pub_b64 = base64.b64encode(r.cred.wg_pub).decode()
         lp = live_peers.get(wg_pub_b64)
@@ -2097,6 +2116,10 @@ def _node_view(r, cfg, now, now_epoch, own_id, own_caps, live_peers, grants,
                                     if lp.latest_handshake else None),
                 "rx_bytes": lp.rx_bytes,
                 "tx_bytes": lp.tx_bytes,
+                # The post-quantum PSK is actually installed on this link
+                # (from the live dump — presence only, never key material).
+                # getattr: duck-typed LivePeer stand-ins predate the field.
+                "psk": bool(getattr(lp, "psk_fp", "")),
             }
         else:
             entry["live"] = {"installed": False, "via": via}

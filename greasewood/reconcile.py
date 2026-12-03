@@ -26,6 +26,7 @@ from .directory import Directory
 from .loop import Loop
 from . import hosts
 from . import audit
+from . import pq as pqmod
 from . import wg as wgmod
 
 log = logging.getLogger(__name__)
@@ -58,6 +59,7 @@ class _Desired(NamedTuple):
     addr: str                   # the peer's overlay /128
     endpoint: "str | None"      # underlay endpoint to pin (None: peer initiates)
     keepalive: int              # 25, or 0 when backed off (dead endpoint)
+    psk_b64: "str | None" = None  # pq-derived preshared key (None: classical)
 
     @property
     def allowed(self) -> tuple:
@@ -269,6 +271,7 @@ def reconcile_once(
     local_families: "set[int] | None" = None,
     endpoint_tracker: "_EndpointTracker | None" = None,
     local_hostname: "str | None" = None,
+    pq_secrets: "dict[int, bytes] | None" = None,
 ) -> ReconcileResult:
     """
     Single reconcile pass against the full directory.
@@ -316,6 +319,18 @@ def reconcile_once(
     # remote to call, which it cannot do because we have no endpoint.
     own_record = directory.get(local_id_pub.hex()) if local_id_pub is not None else None
     local_is_outbound_only = own_record is None or not own_record.endpoints
+
+    # Post-quantum PSK layer (greasewood.pq). pq_secrets=None means PSK
+    # management is OFF entirely (embedders/tests that don't pass it never see
+    # a preshared-key call); {} means ON with nothing held — desired PSKs are
+    # None, so a removed secret file converges every link back to classical.
+    # Deriving needs our own wg_pub (the pair derivation binds both ends'
+    # keys), which lives in our own record's credential.
+    own_wg_pub_b64 = (base64.b64encode(own_record.cred.wg_pub).decode()
+                      if own_record is not None else None)
+    manage_psk = pq_secrets is not None and own_wg_pub_b64 is not None
+    if pq_secrets is not None and own_wg_pub_b64 is None:
+        log.debug("pq: own record not in directory yet — PSKs untouched this cycle")
 
     # Expiry is a liveness signal, not a trust kill.  Two parties must keep
     # talking to an expired-but-not-revoked record within drop_grace:
@@ -393,7 +408,20 @@ def reconcile_once(
         roles = ",".join(sorted(_roles(record.cred.caps))) or "-"
         context[wg_pub_b64] = f"{record.hostname} [{record.cred.addr}] roles={roles}"
 
-        desired[wg_pub_b64] = _Desired(record.cred.addr, endpoint, keepalive)
+        # The pair's PSK: derived from the highest epoch BOTH ends hold —
+        # ours from the secrets file, theirs as advertised in their record.
+        # No negotiation: the other end computes the identical key from the
+        # same inputs, so both flip within a gossip+reconcile cycle of each
+        # other (an existing session keeps flowing until its next rekey).
+        psk_b64 = None
+        if manage_psk:
+            epoch = pqmod.common_epoch(pq_secrets, record.pq_epochs)
+            if epoch is not None:
+                psk_b64 = pqmod.derive_psk_b64(
+                    pq_secrets[epoch], epoch, own_wg_pub_b64, wg_pub_b64)
+
+        desired[wg_pub_b64] = _Desired(record.cred.addr, endpoint, keepalive,
+                                       psk_b64)
 
     # The three-way diff, named by intent: authorized-but-absent get installed,
     # present get their endpoint/route/keepalive re-checked, no-longer-authorized
@@ -412,6 +440,8 @@ def reconcile_once(
             with audit.context(f"reconcile: +peer {_who(wg_pub)}"):
                 wgmod.set_peer(iface, wg_pub, list(want.allowed), want.endpoint,
                                keepalive=want.keepalive)
+                if want.psk_b64:
+                    wgmod.set_peer_psk(iface, wg_pub, want.psk_b64)
         except Exception as e:
             log.warning("add peer ...%s failed: %s", wg_pub[-8:], e)
 
@@ -434,6 +464,20 @@ def reconcile_once(
                                    keepalive=want.keepalive)
             except Exception as e:
                 log.warning("update peer ...%s failed: %s", wg_pub[-8:], e)
+        # PSK drift, independent of the attributes above (set_peer never touches
+        # a PSK). Compared by fingerprint — the live key itself never left
+        # wg.get_peers. Covers install-later (epoch arrived), rotation (higher
+        # common epoch → different key), and clearing (secret/advertisement
+        # withdrawn → back to classical).
+        if manage_psk:
+            want_fp = pqmod.psk_fingerprint(want.psk_b64) if want.psk_b64 else ""
+            if want_fp != have.psk_fp:
+                try:
+                    verb = "install" if want.psk_b64 else "clear"
+                    with audit.context(f"reconcile: ~peer {_who(wg_pub)} (psk {verb})"):
+                        wgmod.set_peer_psk(iface, wg_pub, want.psk_b64)
+                except Exception as e:
+                    log.warning("peer ...%s psk update failed: %s", wg_pub[-8:], e)
 
     # Addresses any DESIRED peer still routes — never delete a route that is
     # still wanted by a remaining peer.
@@ -587,6 +631,12 @@ class ReconcileLoop(Loop):
                 log.error("could not recreate %s: %s — will retry next cycle",
                           self._iface, e)
                 return
+        # PQ secrets re-read from disk EVERY cycle (a tiny 0600 json, like the
+        # policy refresh above): `gw pq install`/`rotate` take effect live —
+        # vital during a rollout, where a fleet-wide daemon restart to pick up
+        # a secret would be its own outage.
+        pq_secrets = (pqmod.load_secrets(self._data_dir)
+                      if self._data_dir is not None else None)
         try:
             trusted, reachable = reconcile_once(
                 self._iface,
@@ -599,6 +649,7 @@ class ReconcileLoop(Loop):
                 self._get_local_families() if self._get_local_families else None,
                 endpoint_tracker=self._endpoint_tracker,
                 local_hostname=self._local_hostname,
+                pq_secrets=pq_secrets,
             )
         except Exception as e:
             log.error("reconcile error: %s", e)
@@ -606,7 +657,7 @@ class ReconcileLoop(Loop):
         self._stamp_reconcile()   # heartbeat: a pass completed (freshness in gw watch)
         from .loop import sd_watchdog_ping
         sd_watchdog_ping()        # …and the same heartbeat to systemd's watchdog
-        self._reconcile_version()
+        self._reconcile_version(pq_secrets)
         self._maybe_publish_reachable(reachable)
         if self._port_enforcer is not None:
             # trusted = the fully-verified records; the enforcer maps their
@@ -623,10 +674,11 @@ class ReconcileLoop(Loop):
             except Exception as e:
                 log.error("hosts sync error: %s", e)
 
-    def _reconcile_version(self) -> None:
+    def _reconcile_version(self, pq_secrets: "dict[int, bytes] | None" = None) -> None:
         """Re-publish our own record when its self-reported display fields —
-        running version, effective auto_upgrade — drift from reality, so the
-        fleet sees them in `gw watch`. Both are unsigned (omitted from
+        running version, effective auto_upgrade, held pq epochs — drift from
+        reality, so the fleet sees them in `gw watch` (and, for pq, so peers
+        know they may enable the pair PSK). All unsigned (omitted from
         _body_dict), so older peers that don't parse them still verify the
         self-signature. A no-op once the record matches."""
         if self._data_dir is None or self._republish_version is None:
@@ -640,6 +692,10 @@ class ReconcileLoop(Loop):
             drift.append(f"version {own.version or '(none)'} → {desired}")
         if self._auto_upgrade is not None and own.auto_upgrade != self._auto_upgrade:
             drift.append(f"auto_upgrade → {'on' if self._auto_upgrade else 'off'}")
+        if pq_secrets is not None:
+            held = sorted(pq_secrets)[-pqmod.MAX_EPOCHS:]  # what a record carries
+            if own.pq_epochs != held:
+                drift.append(f"pq_epochs {own.pq_epochs} → {held}")
         if not drift:
             return
         log.info("own record is stale (%s) — republishing", "; ".join(drift))

@@ -1,4 +1,4 @@
-.TH GW 1 "2026-10-19" "greasewood 0.4.0" "User Commands"
+.TH GW 1 "2026-12-03" "greasewood 0.4.0" "User Commands"
 .SH NAME
 gw \- Minimal WireGuard mesh overlay \(em direct\-or\-fail; IPv6\-only overlay, v4\-or\-v6 underlay
 .SH SYNOPSIS
@@ -245,6 +245,19 @@ show this help message and exit
 .TP
 \fINODE\fR
 the node: its hostname, its <host>.<mesh_domain> mesh name, or its 64\-char id_pub hex
+.SS gw pq
+\fBUsage:\fR gw pq [\-h] [{show,rotate,install}] [share]
+.PP
+post\-quantum PSKs: show fleet readiness, or [sudo] rotate/install the mesh pq secret
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+show this help message and exit
+.TP
+\fI{show,rotate,install}\fR
+show: held epochs + which links have a PSK epoch (default). rotate: [sudo] mint the next epoch secret here and print the share token for the other machines. install: [sudo] store a share token minted elsewhere
+.TP
+\fISHARE\fR
+the gwpq1.... share token (install only)
 .SS gw upgrade
 \fBUsage:\fR gw upgrade [\-h] [\-\-from {pypi,github}] [\-\-ref REF] [\-\-yes]
 .PP

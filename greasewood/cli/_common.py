@@ -499,6 +499,7 @@ def _republish_own_record(cfg, keys, directory, *, cred=None, endpoints=None,
     record and no fresh credential supplied)."""
     from ..wire import NodeRecord
     from ..sync import push_record
+    from .. import pq as _pq
     from .. import reconcile as _rmod
     from .. import upgrade as _up
     existing = directory.get(keys.id_pub_hex)
@@ -528,6 +529,11 @@ def _republish_own_record(cfg, keys, directory, *, cred=None, endpoints=None,
         # flipping auto_upgrade in the config shows up fleet-wide on the next
         # republish (the reconcile loop forces one when the flag drifts).
         auto_upgrade=_up.auto_upgrade_active(cfg),
+        # Held pq epochs, re-detected like the fields around it: installing or
+        # retiring a secret shows up fleet-wide on the next republish (the
+        # reconcile loop forces one when the set drifts). Capped to what the
+        # wire parser keeps, so drift detection can't oscillate.
+        pq_epochs=sorted(_pq.load_secrets(cfg.data_dir))[-_pq.MAX_EPOCHS:],
         # Which underlay families we can ORIGINATE on, re-detected rather than
         # carried. It is an unsigned display field (like version) used for
         # diagnostics; it does not affect peering decisions.
