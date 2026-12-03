@@ -250,20 +250,21 @@ def _render_roster(nodes, cfg, have_live, is_root,
         is_self, peers, live = n["is_self"], n["peer_expected"], n.get("live")
         installed = bool(live and live.get("installed"))
         up = bool(live and live.get("up"))
-        # 'auto' beside the version: this machine follows `gw upgrade-all`
-        # (auto_upgrade on AND an install the auto path manages). Its absence
-        # means a manual `sudo gw upgrade` is this box's only path.
-        ver = n["version"] + (" auto" if n.get("auto_upgrade") else "")
+        # auto column: ✓ = this machine follows `gw upgrade-all`
+        # (auto_upgrade on AND an install the auto path manages). An empty
+        # cell means a manual `sudo gw upgrade` is this box's only path.
+        ver = n["version"]
+        auto = "✓" if n.get("auto_upgrade") else ""
         # How the traffic travels: ip6 / ip4 for a live direct tunnel.
         # A dash elsewhere keeps the column from implying a path that doesn't exist.
         via = (live or {}).get("via") or "—"
         if is_live:                             # link · via · rate · latency · ver
             if is_self:
-                return ("(self)", "—", "", latency.get(n["addr"], "…"), ver)
+                return ("(self)", "—", "", latency.get(n["addr"], "…"), ver, auto)
             if not peers:
-                return ("— not a peer", "—", "", "", ver)
+                return ("— not a peer", "—", "", "", ver, auto)
             if not installed:
-                return ("not installed", "—", "", "", ver)
+                return ("not installed", "—", "", "", ver, auto)
             if up:
                 # middle column: cumulative traffic (steady) or per-second rate.
                 middle = (
@@ -273,31 +274,31 @@ def _render_roster(nodes, cfg, have_live, is_root,
                         via,
                         middle,
                         latency.get(n["addr"], "…"),   # … = ping in flight
-                        ver)
-            return ("○ no handshake", via, "", "—", ver)
+                        ver, auto)
+            return ("○ no handshake", via, "", "—", ver, auto)
         if not have_live:                       # policy only (no root)
-            return ("self" if is_self else ("yes" if peers else "no"), ver)
+            return ("self" if is_self else ("yes" if peers else "no"), ver, auto)
         if is_self:
-            return ("(self)", "—", "", ver)
+            return ("(self)", "—", "", ver, auto)
         if not peers:
-            return ("— not a peer", "—", "", ver)
+            return ("— not a peer", "—", "", ver, auto)
         if not installed:
-            return ("not installed", "—", "", ver)
+            return ("not installed", "—", "", ver, auto)
         if up:
             return (f"● up, {_fmt_handshake_age(live['handshake_age_s'])} ago",
                     via,
                     f"↓{_fmt_bytes(live['rx_bytes'])} ↑{_fmt_bytes(live['tx_bytes'])}",
-                    ver)
-        return ("○ no handshake", via, "", ver)
+                    ver, auto)
+        return ("○ no handshake", via, "", ver, auto)
 
     left_hdr = ("name", "addr", "roles", "exp")
     if is_live:
         right_hdr = ("link", "via", "traffic" if show_total else "rate",
-                     "latency", "ver")
+                     "latency", "ver", "auto")
     elif have_live:
-        right_hdr = ("link", "via", "traffic", "ver")
+        right_hdr = ("link", "via", "traffic", "ver", "auto")
     else:
-        right_hdr = ("peer?", "ver")
+        right_hdr = ("peer?", "ver", "auto")
 
     left_rows, right_rows = [], []
     for n in nodes:
@@ -312,11 +313,11 @@ def _render_roster(nodes, cfg, have_live, is_root,
     left_reserve = (0, 0, 0, _W_EXP)              # name, addr, roles, exp
     if is_live:
         right_reserve = (_W_LINK, _W_VIA, _W_TRAFFIC if show_total else _W_RATE,
-                         _W_LAT, _W_VER)
+                         _W_LAT, _W_VER, 0)       # auto: ✓/empty, header-wide
     elif have_live:
-        right_reserve = (_W_LINK, _W_VIA, _W_TRAFFIC, _W_VER)
+        right_reserve = (_W_LINK, _W_VIA, _W_TRAFFIC, _W_VER, 0)
     else:
-        right_reserve = (0, _W_VER)               # peer? — small + static
+        right_reserve = (0, _W_VER, 0)            # peer? — small + static
 
     def _col_width(header, i, rows, reserve):
         # max with the live values too, so an under-estimate degrades to today's

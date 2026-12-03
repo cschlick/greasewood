@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **`gw watch` roster: the auto-upgrade marker is its own column.** The
+  0.9.2 indicator appended the word `auto` to the version cell; it is now
+  an `auto` column with a ✓ per machine that follows `gw upgrade-all`,
+  which reads better across a fleet. The `--json` shape is unchanged
+  (`auto_upgrade` per node).
+
 ### Fixed
 
 - **IPv6 detection under split-default VPNs (Cloudflare WARP):** family

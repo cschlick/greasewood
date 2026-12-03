@@ -203,9 +203,9 @@ def test_revoked_node_is_flagged_in_json_and_text(tmp_path):
 
 def test_auto_upgrade_indicator(tmp_path):
     """Nodes publishing auto_upgrade carry it into the JSON snapshot, and the
-    text roster marks them 'auto' beside the version — so `gw watch` answers
+    text roster checks them in an `auto` column — so `gw watch` answers
     "which machines will follow gw upgrade-all?" at a glance. A node without
-    the flag (older, or auto off) shows a plain version: same display either
+    the flag (older, or auto off) shows an empty cell: same display either
     way, because neither will act on an announcement."""
     import io
     ca = CAKeys.generate()
@@ -244,7 +244,10 @@ trusted_pubs = ["{ca.ca_pub_hex}"]
         assert status.cmd_watch(types.SimpleNamespace(
             config=str(tmp_path / "gw.toml"))) == 0
     out = buf.getvalue()
+    header = next(l for l in out.splitlines() if "ver" in l and "auto" in l)
     nas_line = next(l for l in out.splitlines() if "nas" in l)
     mac_line = next(l for l in out.splitlines() if "mac1" in l)
-    assert "9.9.9 auto" in nas_line
-    assert "auto" not in mac_line
+    assert "✓" in nas_line
+    assert "✓" not in mac_line
+    # the check sits in the auto column, not somewhere coincidental
+    assert nas_line.index("✓") >= header.index("auto")
